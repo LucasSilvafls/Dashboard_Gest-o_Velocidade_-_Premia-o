@@ -30,9 +30,9 @@ export default function UserProfileModal({
   if (!isOpen) return null;
 
   const isAdmin = isAdminRole(user?.role);
-  const displayName = user?.name || (isAdmin ? 'Administrador CCO' : 'Operador CCO');
-  const displayUsername = user?.username || (isAdmin ? 'admincasagrande' : 'operadorcasagrande');
-  const displayEmail = user?.email || `${displayUsername}@casagrandetransportes.com.br`;
+  const displayName = user?.name || (isAdmin ? 'Administrador CCO' : 'Visualizador CCO');
+  const displayUsername = user?.username || (isAdmin ? 'admincasagrande' : 'sstcasagrande');
+  const displayEmail = user?.email?.trim() || 'E-mail em branco (aguardando admin)';
   const displayRole = normalizeRoleLabel(user?.role);
 
   return (

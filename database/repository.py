@@ -414,8 +414,11 @@ def get_lotes_history(session: Session, limit: int = 50) -> List[Dict[str, Any]]
 # -------------------------------------------------------------------------
 
 def get_usuario_by_username(session: Session, username: str) -> Optional[Usuario]:
-    """Busca usuário pelo nome de usuário único."""
-    return session.scalar(select(Usuario).where(Usuario.username == username.strip()))
+    """Busca usuário pelo nome de usuário único (case-insensitive)."""
+    clean = (username or "").strip().lower()
+    if not clean:
+        return None
+    return session.scalar(select(Usuario).where(func.lower(Usuario.username) == clean))
 
 
 def get_usuario_by_id(session: Session, user_id: int) -> Optional[Usuario]:
@@ -438,15 +441,53 @@ def create_usuario(
 ) -> Usuario:
     """Cria um novo usuário com senha criptografada via bcrypt."""
     hashed = bcrypt.hashpw(raw_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    normalized_role = (
+        UserRole.ADMIN.value
+        if role and role.lower().strip() == UserRole.ADMIN.value
+        else UserRole.VIEWER.value
+    )
+    clean_email = email.strip() if email and email.strip() else None
     usuario = Usuario(
         username=username.strip(),
-        email=email.strip() if email else None,
+        email=clean_email,
         hashed_password=hashed,
-        role=role.lower().strip(),
-        nome_completo=nome_completo.strip() if nome_completo else None,
+        role=normalized_role,
+        nome_completo=nome_completo.strip() if nome_completo and nome_completo.strip() else None,
         ativo=True,
     )
     session.add(usuario)
+    session.flush()
+    return usuario
+
+
+def delete_usuario(session: Session, username: str) -> bool:
+    """
+    Localiza e remove um usuário pelo username, garantindo que a operação
+    mantenha a integridade do banco de dados.
+    """
+    usuario = get_usuario_by_username(session, username)
+    if not usuario:
+        return False
+    session.delete(usuario)
+    session.flush()
+    return True
+
+
+def reset_usuario_password(
+    session: Session,
+    username: str,
+    raw_password: str = "Casagrande@2026",
+) -> Optional[Usuario]:
+    """
+    Redefine a senha de acesso de um usuário existente recriptografando via bcrypt
+    e garantindo que a conta esteja ativa.
+    """
+    usuario = get_usuario_by_username(session, username)
+    if not usuario:
+        return None
+    hashed = bcrypt.hashpw(raw_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+    usuario.hashed_password = hashed
+    usuario.ativo = True
     session.flush()
     return usuario
 
@@ -458,15 +499,24 @@ def seed_default_users(
     default_corporate_pass: str = "Casagrande@2026",
 ) -> Dict[str, str]:
     """
-    Inicializa os usuários padrão do sistema (Admin, Viewer e Contas Corporativas CCO) se ainda não existirem.
+    Inicializa os usuários padrão do sistema (Admin, Viewer e Contas Corporativas CCO) se ainda não existirem,
+    e garante a remoção de contas descontinuadas ('operadorcasagrande').
     - admin / admin123 (Role: admin -> permissão de upload e dashboards)
     - viewer / viewer123 (Role: viewer -> permissão de visualização e filtros)
     - admincasagrande / Casagrande@2026 (Role: admin)
     - rafaelcasagrande / Casagrande@2026 (Role: admin)
     - rafael / Casagrande@2026 (Role: admin)
-    - operadorcasagrande / Casagrande@2026 (Role: viewer)
+    - alexsandracasagrande / Casagrande@2026 (Role: viewer, e-mail em branco)
+    - isabelacasagrande / Casagrande@2026 (Role: viewer, e-mail em branco)
+    - vitorcasagrande / Casagrande@2026 (Role: viewer, e-mail em branco)
+    - sstcasagrande / Casagrande@2026 (Role: viewer, e-mail em branco)
+    - rhcasagrande / Casagrande@2026 (Role: viewer, e-mail em branco)
     """
     seeded = {}
+
+    # Remove conta descontinuada se existir
+    if delete_usuario(session, "operadorcasagrande"):
+        seeded["operadorcasagrande"] = "Removido com sucesso"
 
     admin_user = get_usuario_by_username(session, "admin")
     if not admin_user:
@@ -496,7 +546,11 @@ def seed_default_users(
         ("admincasagrande", UserRole.ADMIN.value, "admincasagrande@casagrandetransportes.com.br", "Administrador CCO"),
         ("rafaelcasagrande", UserRole.ADMIN.value, "rafaelcasagrande@casagrandetransportes.com.br", "Rafael Casagrande"),
         ("rafael", UserRole.ADMIN.value, "rafael@casagrandetransportes.com.br", "Rafael Casagrande"),
-        ("operadorcasagrande", UserRole.VIEWER.value, "operadorcasagrande@casagrandetransportes.com.br", "Operador CCO"),
+        ("alexsandracasagrande", UserRole.VIEWER.value, None, "Alexsandra Casagrande"),
+        ("isabelacasagrande", UserRole.VIEWER.value, None, "Isabela Casagrande"),
+        ("vitorcasagrande", UserRole.VIEWER.value, None, "Vitor Casagrande"),
+        ("sstcasagrande", UserRole.VIEWER.value, None, "SST Casagrande"),
+        ("rhcasagrande", UserRole.VIEWER.value, None, "RH Casagrande"),
     ]
 
     for uname, role_val, email_val, nome_val in corporate_accounts:
@@ -511,5 +565,9 @@ def seed_default_users(
                 nome_completo=nome_val,
             )
             seeded[uname] = f"Criado com sucesso (role={role_val})"
+        elif role_val == UserRole.VIEWER.value and existing_corp.role != UserRole.VIEWER.value:
+            existing_corp.role = UserRole.VIEWER.value
+            session.flush()
+            seeded[uname] = "Atualizado estritamente para role=viewer"
 
     return seeded

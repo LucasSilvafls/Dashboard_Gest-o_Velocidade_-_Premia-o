@@ -8,6 +8,7 @@ import {
   saveCorporatePasswordHashToSupabase,
   verifyCorporateCredentials,
   createSignedSessionToken,
+  getAccountResetEpoch,
   DEFAULT_CORPORATE_HASH,
   constantTimeEqual,
 } from '@/lib/auth-crypto';
@@ -99,6 +100,10 @@ export default function FirstAccessPasswordModal({
           const data = await res.json();
           if (typeof window !== 'undefined') {
             try {
+              const epoch = getAccountResetEpoch(cleanUname);
+              if (epoch) {
+                localStorage.setItem(`csg_pwd_reset_epoch_${cleanUname}`, epoch);
+              }
               localStorage.setItem(`csg_pw_changed_${cleanUname}`, 'true');
               localStorage.setItem(`csg_pwd_hash_v2_${cleanUname}`, data.password_hash || pwdHash);
               localStorage.removeItem(`csg_custom_pass_${cleanUname}`);
@@ -138,6 +143,10 @@ export default function FirstAccessPasswordModal({
         const newToken = createSignedSessionToken(verified, pwdHash);
         if (typeof window !== 'undefined') {
           try {
+            const epoch = getAccountResetEpoch(cleanUname);
+            if (epoch) {
+              localStorage.setItem(`csg_pwd_reset_epoch_${cleanUname}`, epoch);
+            }
             localStorage.setItem(`csg_pw_changed_${cleanUname}`, 'true');
             localStorage.setItem(`csg_pwd_hash_v2_${cleanUname}`, pwdHash);
             localStorage.removeItem(`csg_custom_pass_${cleanUname}`);

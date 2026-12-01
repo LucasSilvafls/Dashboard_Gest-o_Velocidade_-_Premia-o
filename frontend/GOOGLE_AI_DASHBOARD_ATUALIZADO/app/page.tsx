@@ -24,6 +24,7 @@ import {
   isAdminRole,
   normalizeRoleLabel,
   syncLocalPasswordHashesToSupabase,
+  enforcePasswordResetEpochsInBrowser,
   fetchCorporateAuthStateFromSupabase,
   DEFAULT_CORPORATE_HASH,
 } from '@/lib/auth-crypto';
@@ -180,6 +181,7 @@ export default function Home() {
 
     const checkInitialSession = async () => {
       try {
+        enforcePasswordResetEpochsInBrowser();
         void syncLocalPasswordHashesToSupabase();
 
         // 1. Verificar token de sessão assinado com HMAC-SHA256 e versão da senha ativa
@@ -267,19 +269,19 @@ export default function Home() {
 
         if (session?.user && !isCancelled) {
           const email = session.user.email || '';
-          const uname = session.user.user_metadata?.username || email.split('@')[0] || 'operadorcasagrande';
+          const uname = session.user.user_metadata?.username || email.split('@')[0] || 'sstcasagrande';
           const remoteState = await fetchCorporateAuthStateFromSupabase(uname);
           const resolvedRole = remoteState?.roleLabel || normalizeRoleLabel(session.user.user_metadata?.role);
           const name =
             remoteState?.name ||
             session.user.user_metadata?.nome ||
-            (uname.includes('rafael') ? 'Rafael Casagrande' : 'Operador CCO');
+            (uname.includes('rafael') ? 'Rafael Casagrande' : 'Visualizador CCO');
 
           const userObj: AuthenticatedUser = {
             id: session.user.id,
             name,
             username: remoteState?.username || uname,
-            email: remoteState?.email || email,
+            email: remoteState?.email ?? email,
             role: resolvedRole,
             primeiroAcesso: Boolean(remoteState?.primeiroAcesso),
           };
@@ -307,7 +309,7 @@ export default function Home() {
                     id: meData.id || `api-user-${meData.username}`,
                     name: meData.nome_completo || meData.username,
                     username: meData.username,
-                    email: meData.email || `${meData.username}@casagrandetransportes.com.br`,
+                    email: meData.email ?? '',
                     role: normalizeRoleLabel(meData.role_label || meData.role),
                     primeiroAcesso: Boolean(meData.primeiro_acesso),
                   };
@@ -817,6 +819,7 @@ export default function Home() {
                   totalVelocidade: stats.totalVelocidade,
                   totalVeiculos: stats.totalVeiculos,
                   periodo: dynamicPeriodo,
+                  supabaseOnline: stats.supabaseOnline,
                 }
               : {
                   totalAlertas: 16068,

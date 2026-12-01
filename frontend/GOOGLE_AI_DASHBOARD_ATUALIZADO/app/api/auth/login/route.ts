@@ -5,6 +5,7 @@ import {
   createSignedSessionToken,
   fetchCorporateAuthStateFromSupabase,
   hashCorporatePassword,
+  getAccountResetEpoch,
   DEFAULT_CORPORATE_HASH,
 } from '@/lib/auth-crypto';
 
@@ -33,13 +34,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Se o cliente sinalizou que a senha padrão já foi alterada ou se o perfil não está mais
-    // em primeiro acesso e existe bloqueio de senha padrão, rejeita a senha padrão.
+    // Se houver hash personalizado ativo no Supabase (ou flag local em contas sem época de reset ativa),
+    // rejeita a senha padrão corporativa.
     const candidateHash = hashCorporatePassword(password);
-    if (
-      (authState.customPasswordHash || passwordChangedLocally) &&
-      candidateHash === DEFAULT_CORPORATE_HASH
-    ) {
+    const hasResetEpoch = Boolean(getAccountResetEpoch(cleanUsername));
+    const effectivePwChanged =
+      Boolean(authState.customPasswordHash) || (!hasResetEpoch && passwordChangedLocally);
+
+    if (effectivePwChanged && candidateHash === DEFAULT_CORPORATE_HASH) {
       return NextResponse.json(
         {
           detail:

@@ -9,6 +9,8 @@ import {
   isAdminRole,
   normalizeRoleCode,
   normalizeRoleLabel,
+  getAccountResetEpoch,
+  isPasswordRowValidForCurrentEpoch,
 } from './auth-crypto.ts';
 
 test('normaliza apelidos corporativos conhecidos e rejeita casamento permissivo por prefixo', () => {
@@ -17,15 +19,21 @@ test('normaliza apelidos corporativos conhecidos e rejeita casamento permissivo 
   assert.equal(normalizeCorporateUsername('admincasagrande'), 'admincasagrande');
   assert.equal(normalizeCorporateUsername('rafael'), 'rafaelcasagrande');
   assert.equal(normalizeCorporateUsername('rafaelcasagrande'), 'rafaelcasagrande');
-  assert.equal(normalizeCorporateUsername('operador'), 'operadorcasagrande');
-  assert.equal(normalizeCorporateUsername('operadorcasagrande'), 'operadorcasagrande');
+  assert.equal(normalizeCorporateUsername('alexsandracasagrande'), 'alexsandracasagrande');
+  assert.equal(normalizeCorporateUsername('isabelacasagrande'), 'isabelacasagrande');
+  assert.equal(normalizeCorporateUsername('vitorcasagrande'), 'vitorcasagrande');
+  assert.equal(normalizeCorporateUsername('sstcasagrande'), 'sstcasagrande');
+  assert.equal(normalizeCorporateUsername('rhcasagrande'), 'rhcasagrande');
+
+  // Conta descontinuada operadorcasagrande deve ser rejeitada
+  assert.equal(verifyCorporateCredentials('operadorcasagrande', 'Casagrande@2026'), null);
 
   // Não deve converter usuários arbitrários com mesmo prefixo em contas privilegiadas
   assert.equal(normalizeCorporateUsername('admin_invasor'), 'admin_invasor');
   assert.equal(verifyCorporateCredentials('admin_invasor', 'Casagrande@2026'), null);
 });
 
-test('autentica contas em estado inicial com a senha padrão Casagrande@2026', () => {
+test('autentica contas em estado inicial com a senha padrão Casagrande@2026 e garante perfil viewer estrito nos 5 novos usuários', () => {
   const adminProfile = verifyCorporateCredentials('admincasagrande', 'Casagrande@2026');
   assert.ok(adminProfile);
   assert.equal(adminProfile.username, 'admincasagrande');
@@ -37,10 +45,32 @@ test('autentica contas em estado inicial com a senha padrão Casagrande@2026', (
   assert.equal(rafaelProfile.name, 'Rafael Casagrande');
   assert.equal(rafaelProfile.role, 'admin');
 
-  const operadorProfile = verifyCorporateCredentials('operadorcasagrande', 'Casagrande@2026');
-  assert.ok(operadorProfile);
-  assert.equal(operadorProfile.username, 'operadorcasagrande');
-  assert.equal(operadorProfile.role, 'viewer');
+  const newViewers = [
+    'alexsandracasagrande',
+    'isabelacasagrande',
+    'vitorcasagrande',
+    'sstcasagrande',
+    'rhcasagrande',
+  ];
+
+  for (const uname of newViewers) {
+    const profile = verifyCorporateCredentials(uname, 'Casagrande@2026');
+    assert.ok(profile, `Falha ao autenticar ${uname}`);
+    assert.equal(profile.username, uname);
+    assert.equal(profile.role, 'viewer');
+    assert.equal(profile.roleLabel, 'Visualizador CCO');
+    assert.equal(profile.email, '');
+    assert.equal(isAdminRole(profile.role), false);
+    assert.equal(isAdminRole(profile.roleLabel), false);
+
+    // Garante que mesmo se alguém tentar forçar role: 'admin' na emissão de token, sai estritamente 'viewer'
+    const token = createSignedSessionToken({ ...profile, role: 'admin' });
+    const decoded = verifySignedSessionToken(token);
+    assert.ok(decoded);
+    assert.equal(decoded.sub, uname);
+    assert.equal(decoded.role, 'viewer');
+    assert.equal(isAdminRole(decoded.role), false);
+  }
 });
 
 test('rejeita senhas incorretas ou usuários inexistentes', () => {
@@ -116,4 +146,41 @@ test('aplica RBAC estrito (Deny by Default) para perfis de operador e administra
   assert.equal(normalizeRoleCode('visualizador'), 'viewer');
   assert.equal(normalizeRoleLabel('admin'), 'Supervisor de Telemetria & Operações');
   assert.equal(normalizeRoleLabel('visualizador'), 'Visualizador CCO');
+});
+
+test('reset administrativo de Admincasagrande: invalida hashes de épocas anteriores e restaura Casagrande@2026', () => {
+  assert.equal(normalizeCorporateUsername('Admincasagrande'), 'admincasagrande');
+  const activeEpoch = getAccountResetEpoch('Admincasagrande');
+  assert.ok(activeEpoch, 'Admincasagrande deve possuir época ativa de reset');
+
+  // Hashes antigos (sem época no e-mail ou com época antiga) são rejeitados
+  assert.equal(
+    isPasswordRowValidForCurrentEpoch(
+      'admincasagrande',
+      'pwd.admincasagrande@casagrandetransportes.com.br'
+    ),
+    false
+  );
+  assert.equal(
+    isPasswordRowValidForCurrentEpoch(
+      'admincasagrande',
+      'pwd.admincasagrande+reset-antigo@casagrandetransportes.com.br'
+    ),
+    false
+  );
+
+  // Novo hash gravado na época atual é aceito normalmente
+  assert.equal(
+    isPasswordRowValidForCurrentEpoch(
+      'admincasagrande',
+      `pwd.admincasagrande+${activeEpoch}@casagrandetransportes.com.br`
+    ),
+    true
+  );
+
+  // Conta resetada autentica com Admincasagrande + Casagrande@2026
+  const resetProfile = verifyCorporateCredentials('Admincasagrande', 'Casagrande@2026', null);
+  assert.ok(resetProfile);
+  assert.equal(resetProfile.username, 'admincasagrande');
+  assert.equal(resetProfile.role, 'admin');
 });

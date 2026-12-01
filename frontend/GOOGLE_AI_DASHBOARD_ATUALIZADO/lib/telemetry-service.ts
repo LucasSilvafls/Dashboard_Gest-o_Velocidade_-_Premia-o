@@ -23,6 +23,7 @@ export interface TelemetrySummaryStats {
   percentualGraves: number;
   semIdentificacao: number;
   percentualSemId: number;
+  supabaseOnline?: boolean;
 }
 
 export interface HourlyDistributionItem {
@@ -859,6 +860,7 @@ export async function fetchTelemetrySummaryStats(): Promise<TelemetrySummaryStat
       percentualGraves: eventos > 0 ? Number(((graves / eventos) * 100).toFixed(1)) : 0,
       semIdentificacao: semId,
       percentualSemId: eventos > 0 ? Number(((semId / eventos) * 100).toFixed(1)) : 0,
+      supabaseOnline: true,
     };
   } catch (err) {
     console.warn('Usando estatísticas locais de fallback:', err);
@@ -873,6 +875,7 @@ export async function fetchTelemetrySummaryStats(): Promise<TelemetrySummaryStat
       percentualGraves: 19.5,
       semIdentificacao: 3992,
       percentualSemId: 44.1,
+      supabaseOnline: false,
     };
   }
 }

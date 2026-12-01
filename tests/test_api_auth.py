@@ -138,3 +138,92 @@ class TestAuthenticationAPI:
             headers=viewer_headers,
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_operadorcasagrande_is_removed_and_5_new_viewers_exist(self, client, admin_headers):
+        """
+        Verifica:
+        1. 'operadorcasagrande' foi removido e não consegue autenticar.
+        2. Os 5 novos usuários ('alexsandracasagrande', 'isabelacasagrande', 'vitorcasagrande',
+           'sstcasagrande', 'rhcasagrande') estão criados com senha 'Casagrande@2026',
+           e-mail em branco (None) e papel estritamente 'viewer' (sem permissão admin).
+        """
+        # 1. operadorcasagrande não existe na listagem nem autentica
+        users_resp = client.get("/api/auth/users", headers=admin_headers)
+        assert users_resp.status_code == status.HTTP_200_OK
+        users_by_name = {u["username"]: u for u in users_resp.json()}
+        assert "operadorcasagrande" not in users_by_name
+
+        op_login = client.post(
+            "/api/auth/login",
+            json={"username": "operadorcasagrande", "password": "Casagrande@2026"},
+        )
+        assert op_login.status_code == status.HTTP_401_UNAUTHORIZED
+
+        # 2. Valida os 5 novos usuários
+        expected_viewers = [
+            "alexsandracasagrande",
+            "isabelacasagrande",
+            "vitorcasagrande",
+            "sstcasagrande",
+            "rhcasagrande",
+        ]
+        for uname in expected_viewers:
+            assert uname in users_by_name, f"Usuário {uname} deve estar cadastrado"
+            user_info = users_by_name[uname]
+            assert user_info["role"] == "viewer"
+            assert user_info["email"] is None
+            assert user_info["ativo"] is True
+
+            login_resp = client.post(
+                "/api/auth/login",
+                json={"username": uname, "password": "Casagrande@2026"},
+            )
+            assert login_resp.status_code == status.HTTP_200_OK
+            token_data = login_resp.json()
+            assert token_data["role"] == "viewer"
+            assert token_data["username"] == uname
+
+            # Garante que nenhum dos 5 possui permissão de admin
+            u_headers = {"Authorization": f"Bearer {token_data['access_token']}"}
+            admin_route_resp = client.get("/api/auth/users", headers=u_headers)
+            assert admin_route_resp.status_code == status.HTTP_403_FORBIDDEN
+
+    def test_admincasagrande_case_insensitive_login_and_password_reset(
+        self, client, admin_headers, viewer_headers
+    ):
+        """
+        Verifica login case-insensitive para 'Admincasagrande' e o endpoint administrativo
+        de reset de senha (/api/auth/users/Admincasagrande/reset-password).
+        """
+        # Viewer não pode resetar senha de ninguém
+        forbidden_reset = client.post(
+            "/api/auth/users/Admincasagrande/reset-password",
+            headers=viewer_headers,
+        )
+        assert forbidden_reset.status_code == status.HTTP_403_FORBIDDEN
+
+        # Admin altera temporariamente via reset e depois restaura o padrão Casagrande@2026
+        temp_reset = client.post(
+            "/api/auth/users/Admincasagrande/reset-password",
+            json={"new_password": "TempPassword#99"},
+            headers=admin_headers,
+        )
+        assert temp_reset.status_code == status.HTTP_200_OK
+
+        # Agora reseta de volta para a credencial padrão corporativa (sem enviar new_password)
+        restore_resp = client.post(
+            "/api/auth/users/Admincasagrande/reset-password",
+            json={},
+            headers=admin_headers,
+        )
+        assert restore_resp.status_code == status.HTTP_200_OK
+        assert restore_resp.json()["username"] == "admincasagrande"
+
+        # Login com 'Admincasagrande' (maiúscula inicial) + 'Casagrande@2026' deve funcionar
+        login_resp = client.post(
+            "/api/auth/login",
+            json={"username": "Admincasagrande", "password": "Casagrande@2026"},
+        )
+        assert login_resp.status_code == status.HTTP_200_OK
+        assert login_resp.json()["role"] == "admin"
+        assert login_resp.json()["username"] == "admincasagrande"

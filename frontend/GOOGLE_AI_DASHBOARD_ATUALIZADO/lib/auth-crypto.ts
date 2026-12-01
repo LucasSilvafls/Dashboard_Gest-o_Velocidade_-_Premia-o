@@ -49,11 +49,42 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 horas
 export const DEFAULT_CORPORATE_HASH =
   '4fa5a055ee5d3efbaf069c5c198eb9dffc094e9fde8111577cb0954b4d2b9486';
 
+/**
+ * Épocas de reset administrativo de credenciais por conta corporativa.
+ * Quando atualizada para um usuário, invalida automaticamente qualquer senha
+ * personalizada anterior (tanto em cache `localStorage` quanto em `perfis_usuarios`
+ * no Supabase), restaurando o acesso com a senha padrão corporativa (`Casagrande@2026`).
+ */
+export const PASSWORD_RESET_EPOCHS: Record<string, string> = {
+  admincasagrande: 'reset-2026-12-01-v1',
+};
+
 const CREDENTIAL_ROW_IDS: Record<string, string> = {
   admincasagrande: 'c3dcfdda-0c83-426c-ac67-000000000001',
   rafaelcasagrande: '52dac046-7bd8-4087-bbea-000000000002',
-  operadorcasagrande: '91b33755-0624-5a8b-b988-000000000003',
+  alexsandracasagrande: 'a1e85a00-0001-4a00-8000-000000000001',
+  isabelacasagrande: '15abe1a0-0002-4b00-8000-000000000002',
+  vitorcasagrande: '7170bca0-0003-4c00-8000-000000000003',
+  sstcasagrande: '557ca5a0-0004-4d00-8000-000000000004',
+  rhcasagrande: 'b8ca5a00-0005-4e00-8000-000000000005',
 };
+
+/**
+ * Conjunto estrito de contas corporativas com papel fixo 'viewer' (somente leitura).
+ * Nenhuma permissão de 'admin' pode ser herdada ou concedida a estes identificadores.
+ */
+export const STRICT_VIEWER_USERS = new Set<string>([
+  'alexsandracasagrande',
+  'isabelacasagrande',
+  'vitorcasagrande',
+  'sstcasagrande',
+  'rhcasagrande',
+]);
+
+/**
+ * Contas descontinuadas/removidas do sistema CCO.
+ */
+export const REMOVED_CORPORATE_USERS = new Set<string>(['operadorcasagrande']);
 
 export const CORPORATE_USERS: Record<string, CorporateUserProfile> = {
   admincasagrande: {
@@ -72,13 +103,45 @@ export const CORPORATE_USERS: Record<string, CorporateUserProfile> = {
     roleLabel: 'Supervisor de Telemetria & Operações',
     email: 'rafaelcasagrande@casagrandetransportes.com.br',
   },
-  operadorcasagrande: {
-    id: '91b33755-0624-5a8b-b988-9ab9aa7c85c4',
-    username: 'operadorcasagrande',
-    name: 'Operador CCO',
+  alexsandracasagrande: {
+    id: 'a1e85a00-0001-4a00-9000-000000000101',
+    username: 'alexsandracasagrande',
+    name: 'Alexsandra Casagrande',
     role: 'viewer',
     roleLabel: 'Visualizador CCO',
-    email: 'operadorcasagrande@casagrandetransportes.com.br',
+    email: '',
+  },
+  isabelacasagrande: {
+    id: '15abe1a0-0002-4b00-9000-000000000102',
+    username: 'isabelacasagrande',
+    name: 'Isabela Casagrande',
+    role: 'viewer',
+    roleLabel: 'Visualizador CCO',
+    email: '',
+  },
+  vitorcasagrande: {
+    id: '7170bca0-0003-4c00-9000-000000000103',
+    username: 'vitorcasagrande',
+    name: 'Vitor Casagrande',
+    role: 'viewer',
+    roleLabel: 'Visualizador CCO',
+    email: '',
+  },
+  sstcasagrande: {
+    id: '557ca5a0-0004-4d00-9000-000000000104',
+    username: 'sstcasagrande',
+    name: 'SST Casagrande',
+    role: 'viewer',
+    roleLabel: 'Visualizador CCO',
+    email: '',
+  },
+  rhcasagrande: {
+    id: 'b8ca5a00-0005-4e00-9000-000000000105',
+    username: 'rhcasagrande',
+    name: 'RH Casagrande',
+    role: 'viewer',
+    roleLabel: 'Visualizador CCO',
+    email: '',
   },
 };
 
@@ -105,16 +168,6 @@ export function normalizeCorporateUsername(rawInput: string): string {
     localPart === 'rafael.cco'
   ) {
     return 'rafaelcasagrande';
-  }
-
-  if (
-    localPart === 'operador' ||
-    localPart === 'operadorcasagrande' ||
-    localPart === 'operador.cco' ||
-    localPart === 'viewer' ||
-    localPart === 'visualizador'
-  ) {
-    return 'operadorcasagrande';
   }
 
   return localPart;
@@ -152,6 +205,21 @@ export function getPasswordVersionTag(activePasswordHash?: string | null): strin
     ? activePasswordHash.trim().toLowerCase()
     : DEFAULT_CORPORATE_HASH;
   return effectiveHash.slice(0, 12);
+}
+
+export function getAccountResetEpoch(rawUsername: string): string | null {
+  const clean = normalizeCorporateUsername(rawUsername);
+  return PASSWORD_RESET_EPOCHS[clean] || null;
+}
+
+export function isPasswordRowValidForCurrentEpoch(
+  rawUsername: string,
+  pwdRowEmail?: string | null
+): boolean {
+  const epoch = getAccountResetEpoch(rawUsername);
+  if (!epoch) return true;
+  if (!pwdRowEmail || typeof pwdRowEmail !== 'string') return false;
+  return pwdRowEmail.toLowerCase().includes(`+${epoch.toLowerCase()}@`);
 }
 
 /**
@@ -333,8 +401,14 @@ export function verifyCorporateCredentials(
   if (!rawUsername || !password) return null;
 
   const cleanUsername = normalizeCorporateUsername(rawUsername);
+  if (REMOVED_CORPORATE_USERS.has(cleanUsername)) return null;
+
   const profile = CORPORATE_USERS[cleanUsername];
   if (!profile) return null;
+
+  const enforcedProfile: CorporateUserProfile = STRICT_VIEWER_USERS.has(cleanUsername)
+    ? { ...profile, role: 'viewer', roleLabel: 'Visualizador CCO' }
+    : profile;
 
   const candidateHash = hashCorporatePassword(password);
 
@@ -342,12 +416,12 @@ export function verifyCorporateCredentials(
   // A senha padrão inicial fica permanentemente desativada para a conta.
   if (isValidPasswordHash(customPasswordHash)) {
     const normalizedCustom = customPasswordHash.trim().toLowerCase();
-    return constantTimeEqual(candidateHash, normalizedCustom) ? profile : null;
+    return constantTimeEqual(candidateHash, normalizedCustom) ? enforcedProfile : null;
   }
 
   // 2. Somente se o usuário nunca definiu senha personalizada, valida contra o hash padrão inicial.
   if (constantTimeEqual(candidateHash, DEFAULT_CORPORATE_HASH)) {
-    return profile;
+    return enforcedProfile;
   }
 
   return null;
@@ -399,10 +473,13 @@ export function createSignedSessionToken(
 ): string {
   const now = Date.now();
   const header = toBase64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const enforcedRole: 'admin' | 'viewer' = STRICT_VIEWER_USERS.has(user.username)
+    ? 'viewer'
+    : normalizeRoleCode(user.role);
   const payloadObj: SessionTokenPayload = {
     sub: user.username,
     name: user.name,
-    role: normalizeRoleCode(user.role),
+    role: enforcedRole,
     email: user.email,
     pwdVer: getPasswordVersionTag(activePasswordHash),
     iat: now,
@@ -435,8 +512,14 @@ export function verifySignedSessionToken(
     if (!decoded.sub || !decoded.exp || Date.now() > decoded.exp) {
       return null;
     }
+    if (REMOVED_CORPORATE_USERS.has(decoded.sub)) {
+      return null;
+    }
     if (decoded.role !== 'admin' && decoded.role !== 'viewer') {
       return null;
+    }
+    if (STRICT_VIEWER_USERS.has(decoded.sub)) {
+      decoded.role = 'viewer';
     }
     if (expectedPasswordHash !== undefined && expectedPasswordHash !== null) {
       const expectedVer = getPasswordVersionTag(expectedPasswordHash);
@@ -513,18 +596,34 @@ export async function fetchCorporateAuthStateFromSupabase(
     const profileRow = rows.find((r) => r.username === cleanUsername);
     const pwdRow = rows.find((r) => r.username === pwdRowUsername);
 
-    const customPasswordHash =
-      pwdRow?.nome && isValidPasswordHash(pwdRow.nome) ? pwdRow.nome.trim().toLowerCase() : null;
+    const pwdRowValidEpoch = pwdRow
+      ? isPasswordRowValidForCurrentEpoch(cleanUsername, pwdRow.email)
+      : true;
 
-    const resolvedRole = profileRow?.role
-      ? normalizeRoleCode(profileRow.role)
-      : baseProfile.role;
+    if (pwdRow && !pwdRowValidEpoch) {
+      // Registro de senha anterior ao reset administrativo: remove assincronamente no Supabase
+      void resetCorporatePasswordInSupabase(cleanUsername);
+    }
+
+    const customPasswordHash =
+      pwdRow && pwdRowValidEpoch && pwdRow.nome && isValidPasswordHash(pwdRow.nome)
+        ? pwdRow.nome.trim().toLowerCase()
+        : null;
+
+    const resolvedRole: 'admin' | 'viewer' = STRICT_VIEWER_USERS.has(cleanUsername)
+      ? 'viewer'
+      : profileRow?.role
+        ? normalizeRoleCode(profileRow.role)
+        : baseProfile.role;
+
+    const resolvedEmail =
+      typeof profileRow?.email === 'string' ? profileRow.email.trim() : baseProfile.email;
 
     return {
       username: baseProfile.username,
       profileId: profileRow?.id || baseProfile.id,
       name: profileRow?.nome || baseProfile.name,
-      email: profileRow?.email || baseProfile.email,
+      email: resolvedEmail,
       role: resolvedRole,
       roleLabel: normalizeRoleLabel(resolvedRole),
       primeiroAcesso: Boolean(profileRow?.primeiro_acesso) && !customPasswordHash,
@@ -566,6 +665,10 @@ export async function saveCorporatePasswordHashToSupabase(
   const pwdRowUsername = `pwd_hash:${cleanUsername}`;
   const credentialRowId = CREDENTIAL_ROW_IDS[cleanUsername] || `c3dcfdda-0c83-426c-ac67-000000000009`;
   const dbRole = baseProfile.role === 'admin' ? 'admin' : 'visualizador';
+  const epoch = getAccountResetEpoch(cleanUsername);
+  const pwdEmail = epoch
+    ? `pwd.${cleanUsername}+${epoch}@casagrandetransportes.com.br`
+    : `pwd.${cleanUsername}@casagrandetransportes.com.br`;
 
   try {
     // 1. Upsert do registro de credencial criptografada em public.perfis_usuarios
@@ -581,7 +684,7 @@ export async function saveCorporatePasswordHashToSupabase(
         id: credentialRowId,
         username: pwdRowUsername,
         nome: normalizedHash,
-        email: `pwd.${cleanUsername}@casagrandetransportes.com.br`,
+        email: pwdEmail,
         role: dbRole,
         primeiro_acesso: false,
       }),
@@ -601,6 +704,7 @@ export async function saveCorporatePasswordHashToSupabase(
           },
           body: JSON.stringify({
             nome: normalizedHash,
+            email: pwdEmail,
             primeiro_acesso: false,
           }),
         }
@@ -633,12 +737,108 @@ export async function saveCorporatePasswordHashToSupabase(
 }
 
 /**
+ * Remove o hash de senha personalizada no Supabase (`pwd_hash:<cleanUsername>`),
+ * restaurando a senha inicial padrão (`Casagrande@2026`) para a conta informada.
+ */
+export async function resetCorporatePasswordInSupabase(
+  rawUsername: string
+): Promise<{ ok: boolean; error?: string }> {
+  const cleanUsername = normalizeCorporateUsername(rawUsername);
+  const baseProfile = CORPORATE_USERS[cleanUsername];
+  if (!baseProfile) {
+    return { ok: false, error: 'Usuário corporativo inválido.' };
+  }
+
+  const { url, key } = getSupabaseRestConfig();
+  const pwdRowUsername = `pwd_hash:${cleanUsername}`;
+
+  try {
+    const delRes = await fetch(
+      `${url}/rest/v1/perfis_usuarios?username=eq.${encodeURIComponent(pwdRowUsername)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          Prefer: 'return=minimal',
+        },
+      }
+    );
+
+    if (!delRes.ok) {
+      const errText = await delRes.text().catch(() => 'Erro ao remover hash personalizado no Supabase.');
+      return { ok: false, error: errText };
+    }
+
+    await fetch(
+      `${url}/rest/v1/perfis_usuarios?username=eq.${encodeURIComponent(cleanUsername)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ primeiro_acesso: false }),
+      }
+    ).catch(() => {});
+
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Falha de comunicação com o Supabase.' };
+  }
+}
+
+/**
+ * Aplica imediatamente no navegador (`localStorage`) eventuais resets administrativos
+ * definidos em `PASSWORD_RESET_EPOCHS`, purgando hashes antigos da conta resetada.
+ */
+export function enforcePasswordResetEpochsInBrowser(): void {
+  if (typeof window === 'undefined') return;
+
+  for (const [uname, epoch] of Object.entries(PASSWORD_RESET_EPOCHS)) {
+    try {
+      const epochKey = `csg_pwd_reset_epoch_${uname}`;
+      const storedEpoch = localStorage.getItem(epochKey);
+      if (storedEpoch !== epoch) {
+        localStorage.removeItem(`csg_pwd_hash_v2_${uname}`);
+        localStorage.removeItem(`csg_pw_changed_${uname}`);
+        localStorage.removeItem(`csg_custom_pass_${uname}`);
+
+        const activeToken = localStorage.getItem('csg_backend_token');
+        if (activeToken) {
+          const payload = verifySignedSessionToken(activeToken);
+          const defaultVer = getPasswordVersionTag(DEFAULT_CORPORATE_HASH);
+          if (payload?.sub === uname && payload.pwdVer !== defaultVer) {
+            localStorage.removeItem('csg_backend_token');
+            localStorage.removeItem('csg_session_user_v1');
+          }
+        }
+
+        localStorage.setItem(epochKey, epoch);
+      }
+    } catch {}
+  }
+}
+
+/**
  * Sincroniza automaticamente hashes de senha alterados anteriormente no navegador (`localStorage`)
  * para o banco de dados Supabase (`public.perfis_usuarios`), garantindo que a revogação da senha
  * padrão (`Casagrande@2026`) seja imediatamente persistida no backend.
  */
 export async function syncLocalPasswordHashesToSupabase(): Promise<void> {
   if (typeof window === 'undefined') return;
+
+  enforcePasswordResetEpochsInBrowser();
+
+  for (const removedUser of REMOVED_CORPORATE_USERS) {
+    try {
+      localStorage.removeItem(`csg_pwd_hash_v2_${removedUser}`);
+      localStorage.removeItem(`csg_pw_changed_${removedUser}`);
+      localStorage.removeItem(`csg_custom_pass_${removedUser}`);
+    } catch {}
+  }
 
   for (const uname of Object.keys(CORPORATE_USERS)) {
     try {

@@ -39,6 +39,15 @@ class UserCreate(BaseModel):
     nome_completo: Optional[str] = Field(None, description="Nome completo")
 
 
+class PasswordResetRequest(BaseModel):
+    """Payload opcional para redefinição administrativa de senha."""
+    new_password: Optional[str] = Field(
+        None,
+        min_length=6,
+        description="Nova senha (se omitida, restaura a senha padrão corporativa Casagrande@2026)",
+    )
+
+
 class UserResponse(BaseModel):
     """Dados públicos do usuário retornados pela API."""
     id: int

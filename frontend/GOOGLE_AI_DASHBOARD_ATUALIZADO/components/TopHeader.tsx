@@ -22,6 +22,7 @@ interface TopHeaderProps {
     totalVelocidade: number;
     totalVeiculos: number;
     periodo: string;
+    supabaseOnline?: boolean;
   };
 }
 
@@ -127,12 +128,24 @@ export default function TopHeader({
 
           <div className="h-4 w-px bg-[#283548] shrink-0 hidden lg:block" />
 
-          <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
-            <span className="w-2 h-2 rounded-full bg-[#34b344] shadow-[0_0_8px_#34b344] animate-pulse" />
-            <span className="text-[#34b344] font-bold text-[10px] tracking-wider uppercase">
-              SUPABASE ONLINE
-            </span>
-          </div>
+          {stats?.supabaseOnline === false ? (
+            <div
+              className="flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="Banco na nuvem (Supabase) pausado ou inacessível — exibindo base local em contingência"
+            >
+              <span className="w-2 h-2 rounded-full bg-[#f59e0b] shadow-[0_0_8px_#f59e0b] animate-pulse" />
+              <span className="text-[#f59e0b] font-bold text-[10px] tracking-wider uppercase">
+                CONTINGÊNCIA LOCAL
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+              <span className="w-2 h-2 rounded-full bg-[#34b344] shadow-[0_0_8px_#34b344] animate-pulse" />
+              <span className="text-[#34b344] font-bold text-[10px] tracking-wider uppercase">
+                SUPABASE ONLINE
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

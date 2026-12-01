@@ -10,6 +10,7 @@ import {
   fetchCorporateAuthStateFromSupabase,
   saveCorporatePasswordHashToSupabase,
   syncLocalPasswordHashesToSupabase,
+  enforcePasswordResetEpochsInBrowser,
   isValidPasswordHash,
   hashCorporatePassword,
   DEFAULT_CORPORATE_HASH,
@@ -48,6 +49,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
 
   useEffect(() => {
     setMounted(true);
+    enforcePasswordResetEpochsInBrowser();
     // Sincroniza eventuais senhas alteradas localmente com o Supabase (perfis_usuarios)
     void syncLocalPasswordHashesToSupabase();
   }, []);
@@ -59,7 +61,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
     const rawInput = username.trim().toLowerCase();
 
     if (!rawInput || rawInput.length < 3) {
-      setErrorMsg('Por favor, informe seu usuário (ex: admincasagrande ou operadorcasagrande).');
+      setErrorMsg('Por favor, informe seu usuário (ex: admincasagrande ou sstcasagrande).');
       return;
     }
 
@@ -74,15 +76,14 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
     setIsLoading(true);
 
     try {
+      // 0. Garante que qualquer reset administrativo de senha limpe resíduos locais antes de validar
+      enforcePasswordResetEpochsInBrowser();
+
       // 1. Verificar estado de credenciais no navegador e sincronizar com Supabase se necessário
       const localCustomHash =
         typeof window !== 'undefined'
           ? localStorage.getItem(`csg_pwd_hash_v2_${cleanUsername}`)
           : null;
-      const localPwChanged =
-        typeof window !== 'undefined'
-          ? localStorage.getItem(`csg_pw_changed_${cleanUsername}`) === 'true'
-          : false;
 
       const authState = await fetchCorporateAuthStateFromSupabase(cleanUsername);
       if (!authState) {
@@ -92,7 +93,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
 
       let activeCustomHash = authState.customPasswordHash;
 
-      // Se o navegador possui hash de senha alterada que ainda não havia sido persistido no Supabase,
+      // Se o navegador possui hash de senha alterada (válido na época atual) que ainda não havia sido persistido no Supabase,
       // persiste imediatamente no Supabase antes de prosseguir com a validação.
       if (
         !activeCustomHash &&
@@ -108,7 +109,9 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
         } catch {}
       }
 
-      const passwordChanged = Boolean(activeCustomHash) || localPwChanged;
+      const passwordChanged =
+        isValidPasswordHash(activeCustomHash) &&
+        !constantTimeEqual(activeCustomHash.trim().toLowerCase(), DEFAULT_CORPORATE_HASH);
       const candidateHash = hashCorporatePassword(password);
 
       // Bloqueio explícito da senha padrão ("Casagrande@2026") caso o usuário já tenha alterado a senha
@@ -261,7 +264,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                 htmlFor="login-username"
                 className="block text-[11px] font-bold uppercase tracking-wider text-[#94a3b8] dark:text-[#94a3b8] light:text-slate-600"
               >
-                Usuário do Sistema (ex: operadorcasagrande)
+                Usuário do Sistema (ex: sstcasagrande)
               </label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#94a3b8]">
@@ -275,7 +278,7 @@ export default function LoginScreen({ onLoginSuccess }: LoginScreenProps) {
                   autoCorrect="off"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="ex: operadorcasagrande"
+                  placeholder="ex: sstcasagrande"
                   className="w-full pl-10 pr-4 py-3 rounded-xl bg-[#1c2432] dark:bg-[#1c2432] light:bg-slate-50 border border-[#283548] dark:border-[#283548] light:border-slate-300 text-white dark:text-white light:text-slate-900 placeholder:text-[#64748b] text-sm focus:outline-none focus:border-[#34b344] focus:ring-1 focus:ring-[#34b344] transition-all font-body-md"
                 />
               </div>

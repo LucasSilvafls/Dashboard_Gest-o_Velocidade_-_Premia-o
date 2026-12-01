@@ -9,10 +9,22 @@ from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
 from backend.dependencies import get_current_user, get_db_session, require_admin
-from backend.schemas.auth import LoginRequest, Token, UserCreate, UserResponse
+from backend.schemas.auth import (
+    LoginRequest,
+    PasswordResetRequest,
+    Token,
+    UserCreate,
+    UserResponse,
+)
 from backend.security import create_access_token, verify_password
 from database.models import UserRole, Usuario
-from database.repository import create_usuario, get_usuario_by_username, list_usuarios
+from database.repository import (
+    create_usuario,
+    delete_usuario,
+    get_usuario_by_username,
+    list_usuarios,
+    reset_usuario_password,
+)
 
 router = APIRouter(prefix="/auth", tags=["Autenticação & Controle de Acesso"])
 
@@ -186,3 +198,51 @@ def create_new_user(
         ativo=new_user.ativo,
         created_at=new_user.created_at.isoformat() if new_user.created_at else None,
     )
+
+
+@router.delete(
+    "/users/{username}",
+    status_code=status.HTTP_200_OK,
+    summary="Remover usuário pelo identificador (Apenas Admin)",
+    description="Localiza e remove um usuário pelo username, mantendo a integridade do banco de dados.",
+)
+def delete_existing_user(
+    username: str,
+    _admin: Usuario = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+):
+    """Remove um usuário da base relacional."""
+    removed = delete_usuario(session, username)
+    if not removed:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"O usuário '{username}' não foi encontrado.",
+        )
+    return {"ok": True, "username": username, "detail": f"Usuário '{username}' removido com sucesso."}
+
+
+@router.post(
+    "/users/{username}/reset-password",
+    status_code=status.HTTP_200_OK,
+    summary="Resetar senha de acesso de um usuário (Apenas Admin)",
+    description="Redefine a senha do usuário informado (por padrão restaura 'Casagrande@2026'). Exclusivo para administradores.",
+)
+def reset_existing_user_password(
+    username: str,
+    payload: PasswordResetRequest = PasswordResetRequest(),
+    _admin: Usuario = Depends(require_admin),
+    session: Session = Depends(get_db_session),
+):
+    """Redefine a senha de acesso de um usuário cadastrado."""
+    target_password = payload.new_password or "Casagrande@2026"
+    updated = reset_usuario_password(session, username, raw_password=target_password)
+    if not updated:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"O usuário '{username}' não foi encontrado.",
+        )
+    return {
+        "ok": True,
+        "username": updated.username,
+        "detail": f"Senha da conta '{updated.username}' redefinida com sucesso.",
+    }
