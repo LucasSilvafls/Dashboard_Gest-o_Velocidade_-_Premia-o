@@ -50,6 +50,8 @@ export default function AdminParamsScreen({
   const [newVehicleUo, setNewVehicleUo] = useState('CASAGRANDE');
   const [vehicleNotification, setVehicleNotification] = useState<{ message: string; isError?: boolean } | null>(null);
   const [isSavingVehicle, setIsSavingVehicle] = useState(false);
+  const [savingPlate, setSavingPlate] = useState<string | null>(null);
+  const [rowStatus, setRowStatus] = useState<Record<string, { kind: 'saved' | 'error'; label: string }>>({});
 
   const loadVehicles = async () => {
     setIsLoadingVehicles(true);
@@ -69,23 +71,57 @@ export default function AdminParamsScreen({
 
   const handleQuickCategoryChange = async (plate: string, newCategory: string) => {
     const existing = vehicles.find((v) => v.placa === plate);
-    const updated = await saveFleetVehicle({
-      placa: plate,
-      categoria: newCategory,
-      prefixo: existing?.prefixo,
-      uo: existing?.uo || 'CASAGRANDE',
+    if (!existing || existing.categoria === newCategory) return;
+
+    setSavingPlate(plate);
+    setRowStatus((prev) => {
+      const next = { ...prev };
+      delete next[plate];
+      return next;
     });
 
-    if (updated.success) {
-      setVehicles((prev) =>
-        prev.map((v) => (v.placa === plate ? { ...v, categoria: newCategory } : v))
-      );
-      setVehicleNotification({ message: `Placa ${plate} vinculada à categoria ${newCategory}!` });
-      setTimeout(() => setVehicleNotification(null), 3000);
-      onVehiclesUpdated?.();
-    } else {
-      setVehicleNotification({ message: `Erro ao salvar: ${updated.error}`, isError: true });
-      setTimeout(() => setVehicleNotification(null), 4000);
+    try {
+      const updated = await saveFleetVehicle({
+        placa: plate,
+        categoria: newCategory,
+        prefixo: existing.prefixo,
+        uo: existing.uo || 'CASAGRANDE',
+      });
+
+      if (updated.success) {
+        setVehicles((prev) =>
+          prev.map((v) => (v.placa === plate ? { ...v, categoria: newCategory } : v))
+        );
+        const eventsInfo =
+          typeof updated.updatedEventsCount === 'number' && updated.updatedEventsCount > 0
+            ? ` (${updated.updatedEventsCount} eventos históricos atualizados no BD)`
+            : updated.eventsWarning
+            ? ' (cadastro salvo; aplique o SQL de RLS em eventos_telemetria para atualizar histórico)'
+            : ' (aplicado a registros passados e futuros)';
+
+        setRowStatus((prev) => ({ ...prev, [plate]: { kind: 'saved', label: 'SALVO NO BD' } }));
+        setTimeout(() => {
+          setRowStatus((prev) => {
+            const next = { ...prev };
+            if (next[plate]?.kind === 'saved') delete next[plate];
+            return next;
+          });
+        }, 3500);
+
+        setVehicleNotification({
+          message: `Placa ${plate} atualizada para ${newCategory}!${eventsInfo}`,
+        });
+        setTimeout(() => setVehicleNotification(null), 5000);
+        onVehiclesUpdated?.();
+      } else {
+        setRowStatus((prev) => ({ ...prev, [plate]: { kind: 'error', label: 'ERRO AO SALVAR' } }));
+        setVehicleNotification({
+          message: `Erro ao salvar ${plate}: ${updated.error}`,
+          isError: true,
+        });
+      }
+    } finally {
+      setSavingPlate(null);
     }
   };
 
@@ -1461,17 +1497,17 @@ export default function AdminParamsScreen({
             </div>
           </div>
 
-          {/* Notificação Temporária de Ação */}
+          {/* Notificação Temporária de Ação (sticky para permanecer visível ao rolar a tabela) */}
           {vehicleNotification && (
             <div
-              className={`p-3 rounded-lg text-xs font-semibold flex items-center justify-between border ${
+              className={`sticky top-2 z-20 p-3 rounded-lg text-xs font-semibold flex items-center justify-between border shadow-md ${
                 vehicleNotification.isError
                   ? isLight
                     ? 'bg-[#fee2e2] border-[#fca5a5] text-[#dc2626]'
-                    : 'bg-[#ef4444]/10 border-[#ef4444]/40 text-[#ef4444]'
+                    : 'bg-[#2a1215] border-[#ef4444]/60 text-[#fca5a5]'
                   : isLight
                   ? 'bg-[#dcfce7] border-[#86efac] text-[#15803d]'
-                  : 'bg-[#2ca03a]/10 border-[#2ca03a]/40 text-[#34b344]'
+                  : 'bg-[#102418] border-[#2ca03a]/60 text-[#4ade80]'
               }`}
             >
               <div className="flex items-center gap-2">
@@ -1683,8 +1719,9 @@ export default function AdminParamsScreen({
                           <div className="flex items-center gap-2">
                             <select
                               value={v.categoria}
+                              disabled={savingPlate === v.placa}
                               onChange={(e) => handleQuickCategoryChange(v.placa, e.target.value)}
-                              className={`border rounded px-2.5 py-1 text-xs font-semibold focus:outline-none transition-colors cursor-pointer ${
+                              className={`border rounded px-2.5 py-1 text-xs font-semibold focus:outline-none transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait ${
                                 isLight
                                   ? 'bg-white text-[#0f172a] border-[#cbd5e1] hover:border-[#16a34a] focus:border-[#16a34a]'
                                   : 'bg-[#1c2432] text-white border-[#283548] hover:border-[#34b344] focus:border-[#34b344]'
@@ -1696,13 +1733,32 @@ export default function AdminParamsScreen({
                                 </option>
                               ))}
                             </select>
-                            <span
-                              className={`text-[10px] font-bold ${
-                                isLight ? 'text-[#16a34a]' : 'text-[#2ca03a]'
-                              }`}
-                            >
-                              VINCULADO
-                            </span>
+                            {savingPlate === v.placa ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-500">
+                                <span className="material-symbols-outlined text-[13px] animate-spin">sync</span>
+                                SALVANDO...
+                              </span>
+                            ) : rowStatus[v.placa] ? (
+                              <span
+                                className={`text-[10px] font-bold ${
+                                  rowStatus[v.placa].kind === 'error'
+                                    ? 'text-[#ef4444]'
+                                    : isLight
+                                    ? 'text-[#16a34a]'
+                                    : 'text-[#34b344]'
+                                }`}
+                              >
+                                {rowStatus[v.placa].label}
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[10px] font-bold ${
+                                  isLight ? 'text-[#16a34a]' : 'text-[#2ca03a]'
+                                }`}
+                              >
+                                VINCULADO
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-3.5">

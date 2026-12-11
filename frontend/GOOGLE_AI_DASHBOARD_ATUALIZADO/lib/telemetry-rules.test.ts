@@ -19,6 +19,7 @@ import {
 } from './telemetry-rules';
 import {
   resolveVehicleCategory,
+  isPlateRegistered,
   cleanPlate,
   normalizeVehicleCategory,
   normalizeSpreadsheetDate,
@@ -385,6 +386,20 @@ test('Vínculo Placa x Categoria: resolveVehicleCategory e cleanPlate vinculam m
   assert.equal(normalizeVehicleCategory('TEST', 'TESTDEL'), 'CAVALO');
   assert.equal(resolveVehicleCategory('TESTDEL', 'TEST'), 'CAVALO');
   assert.equal(resolveVehicleCategory('SLY2F45', '-'), 'ÔNIBUS');
+
+  // 10. Placas cadastradas (inclusive CAVALO) são reconhecidas por isPlateRegistered
+  //     e não devem ser tratadas como placas novas na importação
+  assert.equal(isPlateRegistered('NRZ2826'), true);
+  assert.equal(isPlateRegistered('nrz-2826'), true);
+  assert.equal(isPlateRegistered('QAS8I69'), true);
+  assert.equal(isPlateRegistered('SLW4D68'), true);
+  assert.equal(isPlateRegistered('ZZZ9Z99'), false);
+  assert.equal(isPlateRegistered(''), false);
+
+  // 11. Cadastro oficial da frota tem precedência sobre categorias antigas/divergentes da planilha ou histórico
+  assert.equal(resolveVehicleCategory('SLW4D68', 'CAVALO'), 'LEVE');
+  assert.equal(resolveVehicleCategory('RVH9A52', 'CAVALO'), 'CAÇAMBA');
+  assert.equal(resolveVehicleCategory('ZZZ9Z99', 'PIPA'), 'PIPA');
 });
 
 test('Leitura e higienização de planilhas: converte datas seriais do Excel ("46033"), horários e durações', () => {

@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 import {
   uploadSpreadsheetEvents,
   resolveVehicleCategory,
+  isPlateRegistered,
   cleanPlate,
   saveFleetVehicle,
   fetchFleetVehicles,
@@ -244,15 +245,20 @@ export default function UploadSpreadsheetModal({
             ''
         );
 
+        const isRawCatMissing =
+          !rawCategoria ||
+          rawCategoria === '-' ||
+          rawCategoria.toUpperCase() === 'NÃO CLASSIFICADO' ||
+          rawCategoria.toUpperCase() === 'SEM-CATEGORIA';
+
+        const alreadyRegistered = isPlateRegistered(placa);
         const categoria = resolveVehicleCategory(placa, rawCategoria);
 
-        // Contabiliza auto-vínculo quando a categoria não veio na planilha ou veio como "-"
-        if (!rawCategoria || rawCategoria === '-' || rawCategoria.toUpperCase() === 'NÃO CLASSIFICADO') {
+        // Contabiliza auto-vínculo quando a placa já existe no cadastro oficial da frota
+        if (alreadyRegistered) {
           autoLinked++;
-        }
-
-        // Se a placa for sem classificação no sistema
-        if (categoria === 'CAVALO' && (!rawCategoria || rawCategoria === '-')) {
+        } else if (isRawCatMissing) {
+          // Solicita vínculo manual SOMENTE para placas realmente novas (ausentes da tabela veiculos)
           unmappedPlatesCount.set(placa, (unmappedPlatesCount.get(placa) || 0) + 1);
         }
 
@@ -354,10 +360,19 @@ export default function UploadSpreadsheetModal({
     setIsUploading(true);
     setUploadProgress(10);
 
-    // Se o usuário selecionou categorias personalizadas para placas não cadastradas, grava no cadastro de veículos
+    // Se o usuário selecionou categorias para placas realmente novas, grava no cadastro oficial (tabela veiculos)
     if (Object.keys(unmappedSelections).length > 0) {
       for (const [placa, cat] of Object.entries(unmappedSelections)) {
-        await saveFleetVehicle({ placa, categoria: cat, uo: 'CASAGRANDE' }).catch(() => {});
+        const sampleRec = summary.records.find((r) => r.placa === placa);
+        const saveRes = await saveFleetVehicle({
+          placa,
+          categoria: cat,
+          prefixo: sampleRec?.prefixo || undefined,
+          uo: sampleRec?.uo || 'CASAGRANDE',
+        });
+        if (!saveRes.success) {
+          console.warn(`Aviso ao cadastrar nova placa ${placa}:`, saveRes.error);
+        }
       }
     }
 

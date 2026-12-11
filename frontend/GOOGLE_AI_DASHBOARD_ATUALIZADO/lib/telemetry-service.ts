@@ -497,6 +497,24 @@ export function cleanPlate(plate: string | null | undefined): string {
 }
 
 /**
+ * Verifica se a placa já possui vínculo registrado no cadastro oficial da frota (tabela veiculos)
+ */
+export function isPlateRegistered(plate: string | null | undefined): boolean {
+  const cp = cleanPlate(plate);
+  if (!cp) return false;
+  return fleetRegistryMap.has(cp);
+}
+
+/**
+ * Retorna o registro oficial do veículo no cadastro em memória (sincronizado com Supabase)
+ */
+export function getRegisteredVehicle(plate: string | null | undefined): FleetVehicleRecord | null {
+  const cp = cleanPlate(plate);
+  if (!cp) return null;
+  return fleetRegistryMap.get(cp) || null;
+}
+
+/**
  * Normaliza a categoria do veículo preservando as categorias reais da frota CSG.
  * Se uma placa for fornecida e a categoria for vazia ou "-", busca no cadastro de veículos.
  */
@@ -537,14 +555,28 @@ export function normalizeVehicleCategory(cat: string | null | undefined, plate?:
 }
 
 /**
- * Resolve a categoria respectiva de um veículo relacionando sua placa ao cadastro existente.
- * Garante que lançamentos sem categoria ou com "-" sejam vinculados à categoria correta.
+ * Resolve a categoria respectiva de um veículo relacionando sua placa ao cadastro oficial (tabela veiculos).
+ * O cadastro oficial da frota (editável no Painel Admin) tem precedência absoluta sobre categorias
+ * antigas ou ausentes em planilhas e registros históricos.
  */
 export function resolveVehicleCategory(plate?: string | null, rawCategory?: string | null): string {
   const cp = cleanPlate(plate);
-  const known = cp ? (fleetRegistryMap.get(cp) || KNOWN_FLEET_VEHICLES[cp]) : null;
+  const known = cp ? fleetRegistryMap.get(cp) : null;
 
-  // 1. Se a placa existe no cadastro da frota, ela tem precedência se a categoria bruta for '-' ou inválida
+  // 1. O cadastro oficial da frota (sincronizado com a tabela veiculos) é a fonte autoritativa
+  if (known) {
+    const regCat = known.categoria;
+    if (
+      regCat &&
+      regCat.trim() !== '' &&
+      regCat.trim() !== '-' &&
+      regCat.trim().toUpperCase() !== 'NÃO CLASSIFICADO' &&
+      regCat.trim().toUpperCase() !== 'SEM-CATEGORIA'
+    ) {
+      return normalizeVehicleCategory(regCat);
+    }
+  }
+
   const isInvalidCat =
     !rawCategory ||
     rawCategory.trim() === '' ||
@@ -552,23 +584,16 @@ export function resolveVehicleCategory(plate?: string | null, rawCategory?: stri
     rawCategory.trim().toUpperCase() === 'NÃO CLASSIFICADO' ||
     rawCategory.trim().toUpperCase() === 'SEM-CATEGORIA';
 
-  if (known) {
-    if (isInvalidCat) {
-      const regCat = 'categoria' in known ? known.categoria : (known as any).category;
-      return normalizeVehicleCategory(regCat);
-    }
-  }
-
-  // 2. Se a categoria bruta veio informada
+  // 2. Se a placa não está cadastrada, usa a categoria bruta informada na planilha/evento
   if (!isInvalidCat && rawCategory) {
     const norm = normalizeVehicleCategory(rawCategory, cp);
     if (norm && norm !== '-') return norm;
   }
 
-  // 3. Fallback pela placa conhecida
-  if (known) {
-    const regCat = 'categoria' in known ? known.categoria : (known as any).category;
-    return normalizeVehicleCategory(regCat);
+  // 3. Fallback pela base canônica se existir
+  const canonical = cp ? KNOWN_FLEET_VEHICLES[cp] : null;
+  if (canonical?.category) {
+    return normalizeVehicleCategory(canonical.category);
   }
 
   return 'CAVALO';
@@ -585,6 +610,7 @@ export async function fetchFleetVehicles(): Promise<FleetVehicleRecord[]> {
       .order('placa', { ascending: true });
 
     if (!error && data && data.length > 0) {
+      fleetRegistryMap.clear();
       for (const v of data) {
         const cp = cleanPlate(v.placa);
         if (cp) {
@@ -634,14 +660,15 @@ function checkBrowserAdminPermission(): { allowed: boolean; error?: string } {
 }
 
 /**
- * Salva ou atualiza o vínculo de uma placa com sua categoria no sistema
+ * Salva ou atualiza o vínculo de uma placa com sua categoria no sistema (tabela veiculos)
+ * e propaga a alteração para todos os registros históricos em eventos_telemetria.
  */
 export async function saveFleetVehicle(vehicle: {
   placa: string;
   categoria: string;
   prefixo?: string | null;
   uo?: string | null;
-}): Promise<{ success: boolean; error?: string }> {
+}): Promise<{ success: boolean; error?: string; updatedEventsCount?: number; eventsWarning?: string }> {
   const perm = checkBrowserAdminPermission();
   if (!perm.allowed) {
     return { success: false, error: perm.error };
@@ -652,27 +679,70 @@ export async function saveFleetVehicle(vehicle: {
   }
 
   const normCat = normalizeVehicleCategory(vehicle.categoria);
+  const previousEntry = fleetRegistryMap.get(cp);
   const rec: FleetVehicleRecord = {
     placa: cp,
     categoria: normCat,
-    prefixo: vehicle.prefixo || KNOWN_FLEET_VEHICLES[cp]?.prefix || null,
-    uo: vehicle.uo || 'CASAGRANDE',
+    prefixo: vehicle.prefixo ?? previousEntry?.prefixo ?? KNOWN_FLEET_VEHICLES[cp]?.prefix ?? null,
+    uo: vehicle.uo || previousEntry?.uo || 'CASAGRANDE',
     atualizado_em: new Date().toISOString(),
   };
 
-  // Atualiza cache em memória imediatamente para resposta rápida
-  fleetRegistryMap.set(cp, rec);
-
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('veiculos')
-      .upsert(rec, { onConflict: 'placa' });
+      .upsert(rec, { onConflict: 'placa' })
+      .select('placa, categoria, prefixo, uo, atualizado_em');
 
     if (error) {
       console.warn('Aviso ao salvar veículo no Supabase:', error.message);
-      return { success: false, error: error.message };
+      const isRlsError =
+        error.code === '42501' || error.message.toLowerCase().includes('row-level security');
+      return {
+        success: false,
+        error: isRlsError
+          ? 'Permissão UPDATE bloqueada no Supabase (RLS na tabela veiculos). Execute o script SQL de liberação RLS no Supabase SQL Editor.'
+          : error.message,
+      };
     }
-    return { success: true };
+
+    if (!data || data.length === 0) {
+      return {
+        success: false,
+        error:
+          'O banco de dados não confirmou a gravação da placa (política RLS de UPDATE ausente na tabela veiculos).',
+      };
+    }
+
+    // Confirma atualização no cache em memória somente após persistência real no banco
+    fleetRegistryMap.set(cp, {
+      placa: cp,
+      categoria: normalizeVehicleCategory(data[0].categoria),
+      prefixo: data[0].prefixo ?? rec.prefixo,
+      uo: data[0].uo || rec.uo,
+      atualizado_em: data[0].atualizado_em || rec.atualizado_em,
+    });
+
+    // Propaga a nova categoria para todos os eventos históricos já armazenados dessa placa
+    let updatedEventsCount = 0;
+    let eventsWarning: string | undefined;
+    try {
+      const { data: updatedEvents, error: eventsErr } = await supabase
+        .from('eventos_telemetria')
+        .update({ categoria: normCat })
+        .eq('placa', cp)
+        .select('id');
+
+      if (eventsErr) {
+        eventsWarning = eventsErr.message;
+      } else {
+        updatedEventsCount = updatedEvents ? updatedEvents.length : 0;
+      }
+    } catch (e: any) {
+      eventsWarning = e?.message || 'Não foi possível propagar para eventos históricos.';
+    }
+
+    return { success: true, updatedEventsCount, eventsWarning };
   } catch (err: any) {
     return { success: false, error: err.message || 'Erro ao salvar veículo' };
   }
@@ -691,11 +761,33 @@ export async function deleteFleetVehicle(placa: string): Promise<{ success: bool
     return { success: false, error: 'Placa inválida para exclusão.' };
   }
 
-  fleetRegistryMap.delete(cp);
-
   try {
-    const { error } = await supabase.from('veiculos').delete().eq('placa', cp);
-    if (error) throw error;
+    const { data, error } = await supabase
+      .from('veiculos')
+      .delete()
+      .eq('placa', cp)
+      .select('placa');
+
+    if (error) {
+      const isRlsError =
+        error.code === '42501' || error.message.toLowerCase().includes('row-level security');
+      return {
+        success: false,
+        error: isRlsError
+          ? 'Permissão DELETE bloqueada no Supabase (RLS na tabela veiculos). Execute o script SQL de liberação RLS.'
+          : error.message,
+      };
+    }
+
+    if (!data || data.length === 0) {
+      return {
+        success: false,
+        error:
+          'Exclusão não confirmada pelo banco de dados (verifique a política RLS de DELETE na tabela veiculos).',
+      };
+    }
+
+    fleetRegistryMap.delete(cp);
     return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message };
